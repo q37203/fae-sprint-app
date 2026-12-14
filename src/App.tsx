@@ -1,15 +1,21 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   CalendarCheck2,
+  CheckCircle2,
+  Cloud,
+  CloudOff,
+  CloudUpload,
   Cpu,
-  Flame,
   Headphones,
   Layers,
   MessageSquareText,
   Moon,
   Radio,
+  RefreshCw,
   Settings,
   Sun,
+  VolumeX,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -17,7 +23,8 @@ import { SettingsDrawer } from './components/SettingsDrawer';
 import { AppProvider, useApp } from './context/AppContext';
 import { VOCAB_LIST } from './data';
 import { hasAiKey } from './lib/aiClient';
-import { computeScheduleInfo, computeStreak, getTodayStr } from './lib/schedule';
+import { hasGitSyncConfig } from './lib/gitSync';
+import { computePlanSummary, getTodayStr } from './lib/schedule';
 import { isDue } from './lib/sm2';
 import AiLabPage from './pages/AiLabPage';
 import FlashcardsPage from './pages/FlashcardsPage';
@@ -39,7 +46,7 @@ const NAV_ITEMS: NavItem[] = [
     id: 'today',
     label: '今日 & 路线图',
     shortLabel: '今日',
-    desc: '学习流计时 · 8周打卡',
+    desc: '学习流计时 · 56天计划',
     Icon: CalendarCheck2,
   },
   {
@@ -80,24 +87,26 @@ function AppShell() {
     setSettingsOpen,
     resolvedTheme,
     updateTheme,
+    syncStatus,
+    syncMessage,
+    syncPushToGit,
   } = useApp();
 
   const [offlineBannerOpen, setOfflineBannerOpen] = useState(false);
+  const [speechErrorMsg, setSpeechErrorMsg] = useState<string | null>(null);
+  const speechToastTimerRef = useRef<number | null>(null);
 
   const todayStr = useMemo(() => getTodayStr(), []);
-  const scheduleInfo = useMemo(
-    () => computeScheduleInfo(state.schedule, todayStr),
-    [state.schedule, todayStr],
-  );
-  const streak = useMemo(
-    () => computeStreak(state.dayCheckIns, todayStr),
-    [state.dayCheckIns, todayStr],
+  const planSummary = useMemo(
+    () => computePlanSummary(state.schedule, state.dayCheckIns),
+    [state.schedule, state.dayCheckIns],
   );
   const dueVocabCount = useMemo(
     () => VOCAB_LIST.filter((v) => isDue(state.sm2Vocab[v.id], todayStr)).length,
     [state.sm2Vocab, todayStr],
   );
   const aiConfigured = hasAiKey(state.ai);
+  const gitConfigured = hasGitSyncConfig(state.gitSync);
 
   // 监听 PWA 离线缓存完成事件
   useEffect(() => {
@@ -108,6 +117,32 @@ function AppShell() {
     return () => window.removeEventListener('pwa-offline-ready', onOfflineReady);
   }, []);
 
+  // 监听语音朗读异常事件，5 秒自动消失
+  useEffect(() => {
+    const onSpeechError = (ev: Event) => {
+      const detail = (ev as CustomEvent<string>).detail;
+      const msg =
+        typeof detail === 'string' && detail.trim()
+          ? detail
+          : '语音播放失败，请检查手机静音开关或尝试在设置中切换发音引擎。';
+      setSpeechErrorMsg(msg);
+      if (speechToastTimerRef.current !== null) {
+        window.clearTimeout(speechToastTimerRef.current);
+      }
+      speechToastTimerRef.current = window.setTimeout(() => {
+        setSpeechErrorMsg(null);
+        speechToastTimerRef.current = null;
+      }, 5000);
+    };
+    window.addEventListener('speech-error', onSpeechError);
+    return () => {
+      window.removeEventListener('speech-error', onSpeechError);
+      if (speechToastTimerRef.current !== null) {
+        window.clearTimeout(speechToastTimerRef.current);
+      }
+    };
+  }, []);
+
   // 切换主 Tab 时回到顶部
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' });
@@ -116,6 +151,78 @@ function AppShell() {
   const handleToggleTheme = () => {
     updateTheme(resolvedTheme === 'dark' ? 'light' : 'dark');
   };
+
+  const handleGitSyncClick = () => {
+    if (!gitConfigured) {
+      setSettingsOpen(true);
+      return;
+    }
+    if (syncStatus === 'syncing') return;
+    void syncPushToGit();
+  };
+
+  const gitBadge = useMemo(() => {
+    if (!gitConfigured) {
+      return {
+        label: '未配置 Git',
+        shortLabel: 'Git',
+        Icon: CloudOff,
+        iconClass: '',
+        cls: 'border-zinc-200 bg-zinc-100/80 text-zinc-600 hover:border-emerald-500/50 hover:text-emerald-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:text-emerald-300',
+        title: '点击打开设置配置 GitHub 私有仓库进度自动同步',
+      };
+    }
+    if (syncStatus === 'syncing') {
+      return {
+        label: '同步中…',
+        shortLabel: '同步中',
+        Icon: RefreshCw,
+        iconClass: 'animate-spin',
+        cls: 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
+        title: syncMessage || '正在同步进度到 GitHub...',
+      };
+    }
+    if (syncStatus === 'synced') {
+      return {
+        label: '已同步 Git',
+        shortLabel: '已同步',
+        Icon: Cloud,
+        iconClass: '',
+        cls: 'border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300',
+        title: syncMessage || '进度已同步到 GitHub（点击可立即再同步一次）',
+      };
+    }
+    if (syncStatus === 'dirty') {
+      return {
+        label: '待同步',
+        shortLabel: '待同步',
+        Icon: CloudUpload,
+        iconClass: '',
+        cls: 'border-amber-500/40 bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300',
+        title: syncMessage || '有未同步的本地更改，点击立即保存到 Git',
+      };
+    }
+    if (syncStatus === 'error') {
+      return {
+        label: '同步异常',
+        shortLabel: '异常',
+        Icon: AlertCircle,
+        iconClass: '',
+        cls: 'border-rose-500/40 bg-rose-500/12 text-rose-700 hover:bg-rose-500/20 dark:text-rose-300',
+        title: syncMessage || '上次同步失败，点击重试同步',
+      };
+    }
+    return {
+      label: '已连 Git',
+      shortLabel: 'Git',
+      Icon: Cloud,
+      iconClass: '',
+      cls: 'border-emerald-500/30 bg-emerald-500/8 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300',
+      title: syncMessage || '点击立即保存学习进度到 GitHub',
+    };
+  }, [gitConfigured, syncStatus, syncMessage]);
+
+  const GitIcon = gitBadge.Icon;
 
   return (
     <div className="min-h-dvh bg-zinc-50 text-zinc-900 transition-colors dark:bg-zinc-950 dark:text-zinc-100">
@@ -137,16 +244,32 @@ function AppShell() {
             </div>
           </div>
 
-          {/* 周次与连胜徽章 */}
-          <div className="mt-3 flex items-center gap-2">
+          {/* 计划天数与累计打卡天数徽章 */}
+          <div className="mt-3 flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center rounded-lg bg-emerald-500/12 px-2.5 py-1 font-mono text-xs font-bold text-emerald-700 dark:text-emerald-300">
-              W{scheduleInfo.currentWeek} / 8
+              第 {planSummary.currentDay}/{planSummary.totalDays} 天
             </span>
-            <span className="inline-flex items-center gap-1 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1 font-mono text-xs font-semibold text-amber-700 dark:text-amber-300">
-              <Flame className="h-3.5 w-3.5 text-amber-500" />
-              <span>{streak} 天连胜</span>
+            <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/25 bg-emerald-500/8 px-2.5 py-1 font-mono text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+              <span>打卡 {planSummary.checkedInDaysCount} 天</span>
             </span>
           </div>
+
+          {/* Git 云同步状态按钮 */}
+          <button
+            type="button"
+            onClick={handleGitSyncClick}
+            title={gitBadge.title}
+            className={`mt-2.5 flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${gitBadge.cls}`}
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <GitIcon className={`h-3.5 w-3.5 shrink-0 ${gitBadge.iconClass}`} />
+              <span>{gitBadge.label}</span>
+            </span>
+            <span className="text-[10px] opacity-80">
+              {gitConfigured ? '点此同步' : '去配置'}
+            </span>
+          </button>
         </div>
 
         {/* 主导航列表 */}
@@ -215,10 +338,10 @@ function AppShell() {
             >
               <Settings className="h-3.5 w-3.5" />
               <span>系统设置</span>
-              {aiConfigured && (
+              {(aiConfigured || gitConfigured) && (
                 <span
                   className="h-1.5 w-1.5 rounded-full bg-emerald-500"
-                  title="已配置 AI API Key"
+                  title="已配置云端/AI 服务"
                 />
               )}
             </button>
@@ -227,20 +350,29 @@ function AppShell() {
       </aside>
 
       {/* ==================== 移动端顶部轻量 Header ==================== */}
-      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-zinc-200/90 bg-white/90 px-4 py-2.5 backdrop-blur-md lg:hidden dark:border-zinc-800 dark:bg-zinc-950/90">
-        <div className="flex items-center gap-2">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-600 text-white">
+      <header className="sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-zinc-200/90 bg-white/90 px-3.5 py-2.5 backdrop-blur-md lg:hidden dark:border-zinc-800 dark:bg-zinc-950/90">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white">
             <Radio className="h-4 w-4" />
           </div>
-          <span className="font-mono text-sm font-bold tracking-tight text-zinc-900 dark:text-zinc-50">
-            FAE Sprint · 8W
+          <span className="truncate font-mono text-xs font-bold tracking-tight text-zinc-900 sm:text-sm dark:text-zinc-50">
+            第 {planSummary.currentDay}/{planSummary.totalDays} 天
           </span>
-          <span className="rounded-md bg-emerald-500/12 px-1.5 py-0.5 font-mono text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-            W{scheduleInfo.currentWeek}
+          <span className="shrink-0 rounded-md bg-emerald-500/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+            打卡 {planSummary.checkedInDaysCount}天
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleGitSyncClick}
+            title={gitBadge.title}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${gitBadge.cls}`}
+          >
+            <GitIcon className={`h-3.5 w-3.5 shrink-0 ${gitBadge.iconClass}`} />
+            <span className="whitespace-nowrap">{gitBadge.shortLabel}</span>
+          </button>
           <button
             type="button"
             onClick={handleToggleTheme}
@@ -260,7 +392,7 @@ function AppShell() {
             aria-label="打开设置"
           >
             <Settings className="h-4 w-4" />
-            {aiConfigured && (
+            {(aiConfigured || gitConfigured) && (
               <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-500" />
             )}
           </button>
@@ -295,6 +427,27 @@ function AppShell() {
           {activeTab === 'ailab' && <AiLabPage />}
         </main>
       </div>
+
+      {/* 手机端语音播放异常底部浮层提示（5秒自动消失） */}
+      {speechErrorMsg && (
+        <div
+          role="alert"
+          className="fixed right-4 bottom-20 left-4 z-40 mx-auto flex max-w-lg items-start justify-between gap-3 rounded-xl border border-amber-500/40 bg-zinc-900/95 px-4 py-3 text-xs text-amber-100 shadow-lg backdrop-blur-md lg:bottom-6 lg:left-68 dark:bg-zinc-900"
+        >
+          <div className="flex items-start gap-2">
+            <VolumeX className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <span className="leading-relaxed">{speechErrorMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSpeechErrorMsg(null)}
+            className="shrink-0 rounded-md p-0.5 text-amber-300 hover:bg-white/10"
+            aria-label="关闭语音提示"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {/* ==================== 移动端底部固定 5-Tab 导航 ==================== */}
       <nav

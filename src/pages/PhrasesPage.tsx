@@ -159,6 +159,7 @@ export default function PhrasesPage() {
     speakText(text, {
       accent: state.speech.accent,
       rate: rateOverride ?? state.speech.rate,
+      engine: state.speech.engine,
     });
   };
 
@@ -585,7 +586,7 @@ export default function PhrasesPage() {
 
                                   <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500">
                                     {sm2 && sm2.repetitions > 0
-                                      ? `下次复习：${sm2.dueDate}（间隔 ${sm2.interval} 天）`
+                                      ? `已练 ${sm2.repetitions} 次 · 间隔 ${sm2.interval} 天${isDue(sm2, todayStr) ? ' · 待复习' : ''}`
                                       : '尚未评分'}
                                   </span>
                                 </div>

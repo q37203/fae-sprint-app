@@ -149,9 +149,10 @@ export default function FlashcardsPage() {
       speakText(text, {
         accent: state.speech.accent,
         rate: state.speech.rate,
+        engine: state.speech.engine,
       });
     },
-    [state.speech.accent, state.speech.rate],
+    [state.speech.accent, state.speech.rate, state.speech.engine],
   );
 
   const handleRate = useCallback(

@@ -1,16 +1,15 @@
 import type { DayCheckIn, ScheduleConfig } from '../types';
 
-export const SPRING_FESTIVAL_START = '2027-02-05';
-export const SPRING_FESTIVAL_END = '2027-02-11';
-const TOTAL_WEEKS = 8;
-const DAYS_PER_WEEK = 7;
+export const TOTAL_PLAN_DAYS = 56;
+export const DAYS_PER_WEEK = 7;
+export const TOTAL_WEEKS = 8;
 
 function pad2(n: number): string {
   return n < 10 ? `0${n}` : `${n}`;
 }
 
 /**
- * 获取本地时区 YYYY-MM-DD 格式日期字符串，避免 toISOString() 引起的 UTC 跨日偏移。
+ * 获取本地时区 YYYY-MM-DD 格式日期字符串（仅供 SM-2 内部复习到期计算使用，不在界面展示）。
  */
 export function getTodayStr(now: Date = new Date()): string {
   const year = now.getFullYear();
@@ -28,13 +27,8 @@ function parseDateParts(dateStr: string): [number, number, number] {
   return [Number(match[1]), Number(match[2]), Number(match[3])];
 }
 
-function normalizeDateStr(dateStr: string): string {
-  const [year, month, day] = parseDateParts(dateStr);
-  return `${year}-${pad2(month)}-${pad2(day)}`;
-}
-
 /**
- * 在本地日历日期上增减指定天数，使用正午 12:00 避免夏令时切换导致跨日误差。
+ * 在本地日历日期上增减指定天数（仅供 SM-2 内部复习到期计算使用）。
  */
 export function addDays(dateStr: string, days: number): string {
   const [year, month, day] = parseDateParts(dateStr);
@@ -44,148 +38,148 @@ export function addDays(dateStr: string, days: number): string {
 }
 
 /**
- * 计算两个 YYYY-MM-DD 日期之间的精确自然日差值（toStr - fromStr）。
+ * 将计划天数钳制在 [1, totalDays] 范围内。
  */
-function diffCalendarDays(fromStr: string, toStr: string): number {
-  const [y1, m1, d1] = parseDateParts(fromStr);
-  const [y2, m2, d2] = parseDateParts(toStr);
-  const utc1 = Date.UTC(y1, m1 - 1, d1);
-  const utc2 = Date.UTC(y2, m2 - 1, d2);
-  return Math.round((utc2 - utc1) / 86_400_000);
+export function clampPlanDay(day: number, totalDays: number = TOTAL_PLAN_DAYS): number {
+  const maxDays =
+    Number.isFinite(totalDays) && totalDays >= 1
+      ? Math.floor(totalDays)
+      : TOTAL_PLAN_DAYS;
+  if (!Number.isFinite(day)) {
+    return 1;
+  }
+  return Math.min(maxDays, Math.max(1, Math.floor(day)));
 }
 
 /**
- * 判断指定日期是否为周末（周六或周日）。
+ * 返回指定计划天数的存储键（day-1 .. day-56）。
  */
-export function isWeekendDate(dateStr: string): boolean {
-  const [year, month, day] = parseDateParts(dateStr);
-  const weekday = new Date(year, month - 1, day, 12, 0, 0, 0).getDay();
-  return weekday === 0 || weekday === 6;
+export function getDayKey(day: number): string {
+  return `day-${clampPlanDay(day)}`;
 }
 
 /**
- * 判断指定日期是否处于 2027 春节假期（2027-02-05 至 2027-02-11，含首尾共 7 天，覆盖 2 月 6 日春节）。
+ * 计算计划第 N 天对应的周次（1..8）。
  */
-export function isSpringFestivalDate(dateStr: string): boolean {
-  const normalized = normalizeDateStr(dateStr);
-  return normalized >= SPRING_FESTIVAL_START && normalized <= SPRING_FESTIVAL_END;
+export function getWeekForDay(day: number): number {
+  const clamped = clampPlanDay(day);
+  return Math.min(TOTAL_WEEKS, Math.max(1, Math.ceil(clamped / DAYS_PER_WEEK)));
 }
 
-export interface WeekDateRange {
-  week: number;
-  start: string;
-  end: string;
+/**
+ * 计算计划第 N 天在所在周内的第几天（1..7）。
+ */
+export function getDayInWeek(day: number): number {
+  const clamped = clampPlanDay(day);
+  return ((clamped - 1) % DAYS_PER_WEEK) + 1;
 }
 
-export interface ScheduleInfo {
+/**
+ * 根据周内序号给出推荐学习模式：每周第 6、7 天推荐周末 3 小时模式，其余推荐工作日 90 分钟模式。
+ */
+export function getRecommendedModeForDay(day: number): 'weekday' | 'weekend' {
+  return getDayInWeek(day) >= 6 ? 'weekend' : 'weekday';
+}
+
+/**
+ * 返回指定周次（1..8）对应的起止计划天数（W1 -> 1..7，W8 -> 50..56）。
+ */
+export function getWeekDayRange(week: number): { startDay: number; endDay: number } {
+  const safeWeek = Number.isFinite(week)
+    ? Math.min(TOTAL_WEEKS, Math.max(1, Math.floor(week)))
+    : 1;
+  const startDay = (safeWeek - 1) * DAYS_PER_WEEK + 1;
+  const endDay = safeWeek * DAYS_PER_WEEK;
+  return { startDay, endDay };
+}
+
+/**
+ * 判断计划第 N 天是否已完成打卡（手动打卡或至少完成 1 个学习步骤）。
+ */
+export function isPlanDayCheckedIn(
+  dayCheckIns: Record<string, DayCheckIn>,
+  day: number,
+): boolean {
+  const entry = dayCheckIns[getDayKey(day)];
+  if (!entry) {
+    return false;
+  }
+  return Boolean(
+    entry.checkedIn ||
+      (Array.isArray(entry.completedStepIds) && entry.completedStepIds.length > 0),
+  );
+}
+
+export interface PlanSummary {
+  totalDays: number;
+  currentDay: number;
   currentWeek: number;
-  studyDayIndex: number;
-  daysToOnboarding: number;
-  isSpringBreak: boolean;
-  weekDateRanges: WeekDateRange[];
+  dayInWeek: number;
+  checkedInDaysCount: number;
+  completionPercent: number;
+  totalMinutesLogged: number;
+  getWeekCheckedCount: (week: number) => number;
 }
 
 /**
- * 计算当前学习周次、累计有效学习日序号、距入职倒计时、是否处于春节顺延期，以及 8 周实际起止日期范围。
+ * 汇总 8 周 56 天学习计划的当前进度、累计打卡天数、完成率与累计学习时长。
  */
-export function computeScheduleInfo(
+export function computePlanSummary(
   config: ScheduleConfig,
-  todayStr?: string,
-): ScheduleInfo {
-  const today = normalizeDateStr(todayStr ?? getTodayStr());
-  const startDate = normalizeDateStr(config.startDate);
-  const onboardingDate = normalizeDateStr(config.onboardingDate);
-  const skipSpring = Boolean(config.skipSpringFestival);
+  dayCheckIns: Record<string, DayCheckIn>,
+): PlanSummary {
+  const totalDays =
+    Number.isFinite(config.totalDays) && config.totalDays >= 1
+      ? Math.floor(config.totalDays)
+      : TOTAL_PLAN_DAYS;
+  const currentDay = clampPlanDay(config.currentDay, totalDays);
+  const currentWeek = getWeekForDay(currentDay);
+  const dayInWeek = getDayInWeek(currentDay);
 
-  const isSpringBreak = skipSpring && isSpringFestivalDate(today);
-  const daysToOnboarding = Math.max(0, diffCalendarDays(today, onboardingDate));
+  let checkedInDaysCount = 0;
+  let totalMinutesLogged = 0;
 
-  // 生成 8 周实际起止日期（每有效周严格包含 7 个学习日）
-  const weekDateRanges: WeekDateRange[] = [];
-  let cursor = startDate;
-  for (let week = 1; week <= TOTAL_WEEKS; week++) {
-    let weekStart = '';
-    let weekEnd = '';
-    let collected = 0;
-
-    while (collected < DAYS_PER_WEEK) {
-      if (!(skipSpring && isSpringFestivalDate(cursor))) {
-        if (collected === 0) {
-          weekStart = cursor;
-        }
-        weekEnd = cursor;
-        collected++;
-      }
-      cursor = addDays(cursor, 1);
+  for (let day = 1; day <= totalDays; day++) {
+    const key = `day-${day}`;
+    const entry = dayCheckIns[key];
+    if (isPlanDayCheckedIn(dayCheckIns, day)) {
+      checkedInDaysCount += 1;
     }
-
-    weekDateRanges.push({
-      week,
-      start: weekStart,
-      end: weekEnd,
-    });
+    if (
+      entry &&
+      typeof entry.minutesLogged === 'number' &&
+      Number.isFinite(entry.minutesLogged) &&
+      entry.minutesLogged > 0
+    ) {
+      totalMinutesLogged += entry.minutesLogged;
+    }
   }
 
-  // O(1) 计算自 startDate 起截至 today 累计经过的有效学习天数
-  let studyDayIndex = 0;
-  if (today >= startDate) {
-    const elapsedCalendarDays = diffCalendarDays(startDate, today) + 1;
-    let skippedDays = 0;
-    if (skipSpring) {
-      const overlapStart =
-        startDate > SPRING_FESTIVAL_START ? startDate : SPRING_FESTIVAL_START;
-      const overlapEnd =
-        today < SPRING_FESTIVAL_END ? today : SPRING_FESTIVAL_END;
-      if (overlapStart <= overlapEnd) {
-        skippedDays = diffCalendarDays(overlapStart, overlapEnd) + 1;
+  const completionPercent =
+    totalDays > 0
+      ? Math.min(100, Math.round((checkedInDaysCount / totalDays) * 100))
+      : 0;
+
+  const getWeekCheckedCount = (week: number): number => {
+    const { startDay, endDay } = getWeekDayRange(week);
+    const upper = Math.min(endDay, totalDays);
+    let count = 0;
+    for (let day = startDay; day <= upper; day++) {
+      if (isPlanDayCheckedIn(dayCheckIns, day)) {
+        count += 1;
       }
     }
-    studyDayIndex = Math.max(0, elapsedCalendarDays - skippedDays);
-  }
-
-  const rawWeek = studyDayIndex <= 0 ? 1 : Math.ceil(studyDayIndex / DAYS_PER_WEEK);
-  const currentWeek = Math.min(TOTAL_WEEKS, Math.max(1, rawWeek));
+    return count;
+  };
 
   return {
+    totalDays,
+    currentDay,
     currentWeek,
-    studyDayIndex,
-    daysToOnboarding,
-    isSpringBreak,
-    weekDateRanges,
+    dayInWeek,
+    checkedInDaysCount,
+    completionPercent,
+    totalMinutesLogged,
+    getWeekCheckedCount,
   };
-}
-
-function isCheckedIn(
-  dayCheckIns: Record<string, DayCheckIn>,
-  dateStr: string,
-): boolean {
-  const entry = dayCheckIns[dateStr];
-  return Boolean(entry && Array.isArray(entry.completedStepIds) && entry.completedStepIds.length > 0);
-}
-
-/**
- * 计算截至今天或昨天的连续有效打卡天数（至少完成 1 个步骤视为有效打卡）。
- */
-export function computeStreak(
-  dayCheckIns: Record<string, DayCheckIn>,
-  todayStr?: string,
-): number {
-  const today = normalizeDateStr(todayStr ?? getTodayStr());
-  const yesterday = addDays(today, -1);
-
-  let cursor: string;
-  if (isCheckedIn(dayCheckIns, today)) {
-    cursor = today;
-  } else if (isCheckedIn(dayCheckIns, yesterday)) {
-    cursor = yesterday;
-  } else {
-    return 0;
-  }
-
-  let streak = 0;
-  while (isCheckedIn(dayCheckIns, cursor)) {
-    streak++;
-    cursor = addDays(cursor, -1);
-  }
-  return streak;
 }

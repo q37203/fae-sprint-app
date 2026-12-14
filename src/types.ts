@@ -3,6 +3,8 @@ export type ThemeMode = 'system' | 'dark' | 'light';
 export type AccentType = 'en-US' | 'en-GB' | 'en-AU';
 export type VocabGroup = 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
 export type Sm2Rating = 1 | 2 | 3 | 4;
+export type SpeechEngine = 'auto' | 'online' | 'system';
+export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'dirty' | 'error';
 
 export interface VocabItem {
   id: string;
@@ -126,10 +128,11 @@ export interface Sm2State {
 }
 
 export interface DayCheckIn {
-  date: string;
+  day: number; // 1..56
   mode: 'weekday' | 'weekend';
   completedStepIds: string[];
   minutesLogged: number;
+  checkedIn: boolean;
 }
 
 export interface WeekCheckIn {
@@ -159,14 +162,25 @@ export interface AiConfig {
 }
 
 export interface ScheduleConfig {
-  startDate: string;
-  onboardingDate: string;
-  skipSpringFestival: boolean;
+  totalDays: number; // default 56
+  currentDay: number; // 1..56
 }
 
 export interface SpeechConfig {
   accent: AccentType;
   rate: number;
+  engine: SpeechEngine;
+}
+
+export interface GitSyncConfig {
+  owner: string;
+  repo: string;
+  branch: string;
+  path: string;
+  token: string;
+  autoSync: boolean;
+  lastSyncedAt?: string;
+  lastCommitSha?: string;
 }
 
 export interface RecordingMeta {
@@ -181,10 +195,12 @@ export interface RecordingMeta {
 
 export interface AppState {
   version: number;
+  updatedAt: string;
   theme: ThemeMode;
   schedule: ScheduleConfig;
   speech: SpeechConfig;
   ai: AiConfig;
+  gitSync: GitSyncConfig;
   sm2Vocab: Record<string, Sm2State>;
   sm2Phrases: Record<string, Sm2State>;
   dayCheckIns: Record<string, DayCheckIn>;

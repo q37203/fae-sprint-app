@@ -1,17 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Calendar,
   CheckCircle2,
+  Cloud,
+  CloudDownload,
+  CloudUpload,
+  Compass,
   Cpu,
   Database,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   Loader2,
+  Minus,
   Monitor,
   Moon,
+  Plus,
   RotateCcw,
+  ShieldCheck,
   Sun,
   Upload,
   Volume2,
@@ -21,15 +28,22 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { AI_PRESETS, testAiConnection } from '../lib/aiClient';
-import { getTodayStr } from '../lib/schedule';
+import { testGitSyncConnection } from '../lib/gitSync';
+import { getDayInWeek, getWeekForDay } from '../lib/schedule';
 import { speakText, stopSpeaking } from '../lib/speech';
 import { exportStateJson, parseAndValidateImport } from '../lib/storage';
-import type { AccentType, AiConfig, ThemeMode } from '../types';
+import type { AccentType, AiConfig, SpeechEngine, ThemeMode } from '../types';
 
 const THEME_OPTIONS: { value: ThemeMode; label: string; desc: string; Icon: typeof Monitor }[] = [
   { value: 'system', label: '跟随系统', desc: '自动切换', Icon: Monitor },
   { value: 'dark', label: '暗色护眼', desc: '夜间推荐', Icon: Moon },
   { value: 'light', label: '浅色户外', desc: '日光高对比', Icon: Sun },
+];
+
+const ENGINE_OPTIONS: { value: SpeechEngine; label: string; desc: string }[] = [
+  { value: 'auto', label: '自动', desc: '在线优先·推荐手机' },
+  { value: 'online', label: '仅在线发音', desc: '云端清晰人声' },
+  { value: 'system', label: '仅系统本地', desc: '完全离线兜底' },
 ];
 
 const ACCENT_OPTIONS: { value: AccentType; label: string; tag: string }[] = [
@@ -49,22 +63,40 @@ const PROVIDER_KEYS: AiConfig['provider'][] = [
   'custom',
 ];
 
+function formatSyncTime(iso?: string): string {
+  if (!iso) return '尚未同步';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '已同步';
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
 export function SettingsDrawer() {
   const {
     state,
     settingsOpen,
     setSettingsOpen,
     updateTheme,
-    updateSchedule,
+    setCurrentPlanDay,
     updateSpeech,
     updateAi,
+    updateGitSync,
+    syncStatus,
+    syncMessage,
+    syncPushToGit,
+    syncPullFromGit,
     importAppState,
     resetAppState,
   } = useApp();
 
-  const [showKey, setShowKey] = useState(false);
+  const [showAiKey, setShowAiKey] = useState(false);
+  const [showGitToken, setShowGitToken] = useState(false);
   const [testingAi, setTestingAi] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [gitBusy, setGitBusy] = useState<'test' | 'push' | 'pull' | null>(null);
+  const [gitFeedback, setGitFeedback] = useState<{ ok: boolean; message: string } | null>(null);
   const [backupFeedback, setBackupFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [speakingPreview, setSpeakingPreview] = useState(false);
@@ -86,6 +118,11 @@ export function SettingsDrawer() {
 
   if (!settingsOpen) return null;
 
+  const currentDay = state.schedule.currentDay;
+  const totalDays = state.schedule.totalDays || 56;
+  const currentWeek = getWeekForDay(currentDay);
+  const dayInWeek = getDayInWeek(currentDay);
+
   const handleProviderChange = (provider: AiConfig['provider']) => {
     setAiTestResult(null);
     const preset = AI_PRESETS[provider];
@@ -100,7 +137,7 @@ export function SettingsDrawer() {
     }
   };
 
-  const handleTestConnection = async () => {
+  const handleTestAiConnection = async () => {
     setTestingAi(true);
     setAiTestResult(null);
     try {
@@ -116,6 +153,54 @@ export function SettingsDrawer() {
     }
   };
 
+  const handleTestGitConnection = async () => {
+    setGitBusy('test');
+    setGitFeedback(null);
+    try {
+      const res = await testGitSyncConnection(state.gitSync);
+      setGitFeedback(res);
+    } catch (err) {
+      setGitFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : 'GitHub 仓库连接测试失败。',
+      });
+    } finally {
+      setGitBusy(null);
+    }
+  };
+
+  const handlePushGit = async () => {
+    setGitBusy('push');
+    setGitFeedback(null);
+    try {
+      const res = await syncPushToGit();
+      setGitFeedback(res);
+    } catch (err) {
+      setGitFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : '保存到 Git 失败。',
+      });
+    } finally {
+      setGitBusy(null);
+    }
+  };
+
+  const handlePullGit = async () => {
+    setGitBusy('pull');
+    setGitFeedback(null);
+    try {
+      const res = await syncPullFromGit(true);
+      setGitFeedback(res);
+    } catch (err) {
+      setGitFeedback({
+        ok: false,
+        message: err instanceof Error ? err.message : '从 Git 拉取失败。',
+      });
+    } finally {
+      setGitBusy(null);
+    }
+  };
+
   const handleSpeakPreview = () => {
     if (speakingPreview) {
       stopSpeaking();
@@ -128,7 +213,9 @@ export function SettingsDrawer() {
       {
         accent: state.speech.accent,
         rate: state.speech.rate,
+        engine: state.speech.engine,
         onEnd: () => setSpeakingPreview(false),
+        onError: () => setSpeakingPreview(false),
       },
     );
   };
@@ -140,12 +227,12 @@ export function SettingsDrawer() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `fae-sprint-backup-${getTodayStr()}.json`;
+      a.download = `fae-sprint-day${currentDay}-backup.json`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      setBackupFeedback({ ok: true, text: '已导出 JSON 备份文件，建议同步到云盘或手机备忘。' });
+      setBackupFeedback({ ok: true, text: '已导出 JSON 备份文件，建议同步保存或配合上方 Git 云同步。' });
     } catch {
       setBackupFeedback({ ok: false, text: '导出失败，请重试。' });
     }
@@ -175,6 +262,7 @@ export function SettingsDrawer() {
     resetAppState();
     setConfirmReset(false);
     setAiTestResult(null);
+    setGitFeedback(null);
     setBackupFeedback({ ok: true, text: '已重置全部学习数据为初始默认状态。' });
   };
 
@@ -197,10 +285,10 @@ export function SettingsDrawer() {
         <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-4 dark:border-zinc-800">
           <div>
             <h2 className="text-base font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
-              系统设置与数据管理
+              系统设置与云端同步
             </h2>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              所有配置与进度默认仅保存于本机浏览器
+              本地优先存储 · 可选配置 Git 私有仓库跨端同步
             </p>
           </div>
           <button
@@ -244,64 +332,300 @@ export function SettingsDrawer() {
             </div>
           </section>
 
-          {/* 2. 日程排期 */}
+          {/* 2. 学习计划天数（彻底去日期化） */}
           <section className="space-y-3 border-t border-zinc-200 pt-5 dark:border-zinc-800">
-            <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
-              <Calendar className="h-3.5 w-3.5 text-emerald-500" />
-              <span>日程排期与春节顺延</span>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
+                <Compass className="h-3.5 w-3.5 text-emerald-500" />
+                <span>学习计划进度</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCurrentPlanDay(1)}
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 px-2 py-1 text-[11px] font-medium text-zinc-600 transition hover:border-emerald-500/50 hover:text-emerald-600 dark:border-zinc-800 dark:text-zinc-300"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>回到第 1 天</span>
+              </button>
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <label className="space-y-1">
-                <span className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  起始学习日
+
+            <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 space-y-3 dark:border-zinc-800 dark:bg-zinc-900/60">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                    当前处于第{' '}
+                    <span className="font-mono text-sm text-emerald-600 dark:text-emerald-400">
+                      {currentDay}
+                    </span>{' '}
+                    / {totalDays} 天
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                    第 {currentWeek} 周 · 本周第 {dayInWeek}/7 天（不绑定真实日历，按自己节奏推进）
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={currentDay <= 1}
+                    onClick={() => setCurrentPlanDay(currentDay - 1)}
+                    className="rounded-lg border border-zinc-300 bg-white p-1.5 text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+                    aria-label="计划天数减一"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                  <input
+                    type="number"
+                    min={1}
+                    max={totalDays}
+                    value={currentDay}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      if (Number.isFinite(val) && val >= 1) {
+                        setCurrentPlanDay(val);
+                      }
+                    }}
+                    aria-label="当前计划天数"
+                    className="w-12 rounded-lg border border-zinc-300 bg-white py-1 text-center font-mono text-xs font-bold text-zinc-900 focus:border-emerald-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                  />
+                  <button
+                    type="button"
+                    disabled={currentDay >= totalDays}
+                    onClick={() => setCurrentPlanDay(currentDay + 1)}
+                    className="rounded-lg border border-zinc-300 bg-white p-1.5 text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+                    aria-label="计划天数加一"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <input
+                type="range"
+                min={1}
+                max={totalDays}
+                value={currentDay}
+                onChange={(e) => setCurrentPlanDay(Number(e.target.value))}
+                className="w-full accent-emerald-600"
+              />
+            </div>
+          </section>
+
+          {/* 3. Git 进度云同步（GitHub） */}
+          <section className="space-y-3 border-t border-zinc-200 pt-5 dark:border-zinc-800">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
+                <Cloud className="h-3.5 w-3.5 text-emerald-500" />
+                <span>Git 进度云同步（GitHub）</span>
+              </div>
+              <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                上次：{formatSyncTime(state.gitSync.lastSyncedAt)}
+              </span>
+            </div>
+
+            {/* 安全提示与 3 步获取 Token 指引 */}
+            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/8 p-3 text-xs leading-relaxed text-emerald-800 space-y-2 dark:text-emerald-200">
+              <div className="flex items-start gap-1.5 font-medium">
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
+                <span>
+                  安全保障：你的 AI API Key 与 GitHub Token 仅存于本机浏览器，<strong>绝不会上传到 Git</strong>。
+                </span>
+              </div>
+              <div className="border-t border-emerald-500/20 pt-2 text-[11px] space-y-1 opacity-95">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold">3 步获取私有仓库 Token：</span>
+                  <a
+                    href="https://github.com/settings/personal-access-tokens/new"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                  >
+                    <span>去生成 Token</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+                <p>1. 打开链接 → Repository access 选 <code>Only select repositories</code></p>
+                <p>2. 勾选私有进度仓库 <code>{state.gitSync.repo || 'fae-sprint-progress'}</code></p>
+                <p>3. Repository permissions 中 <code>Contents</code> 选 <code>Read and write</code> → 生成并粘贴</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  所有者 (Owner)
                 </span>
                 <input
-                  type="date"
-                  value={state.schedule.startDate}
-                  onChange={(e) => {
-                    if (e.target.value) updateSchedule({ startDate: e.target.value });
-                  }}
-                  className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-2 font-mono text-xs text-zinc-900 focus:border-emerald-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                  type="text"
+                  value={state.gitSync.owner}
+                  onChange={(e) => updateGitSync({ owner: e.target.value })}
+                  placeholder="q37203"
+                  className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 focus:border-emerald-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
                 />
               </label>
-              <label className="space-y-1">
-                <span className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  目标入职日
+
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  仓库名 (Repo)
                 </span>
                 <input
-                  type="date"
-                  value={state.schedule.onboardingDate}
-                  onChange={(e) => {
-                    if (e.target.value) updateSchedule({ onboardingDate: e.target.value });
-                  }}
-                  className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-2 font-mono text-xs text-zinc-900 focus:border-emerald-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                  type="text"
+                  value={state.gitSync.repo}
+                  onChange={(e) => updateGitSync({ repo: e.target.value })}
+                  placeholder="fae-sprint-progress"
+                  className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 focus:border-emerald-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  分支 (Branch)
+                </span>
+                <input
+                  type="text"
+                  value={state.gitSync.branch}
+                  onChange={(e) => updateGitSync({ branch: e.target.value })}
+                  placeholder="main"
+                  className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 focus:border-emerald-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  文件路径 (Path)
+                </span>
+                <input
+                  type="text"
+                  value={state.gitSync.path}
+                  onChange={(e) => updateGitSync({ path: e.target.value })}
+                  placeholder="progress.json"
+                  className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-xs text-zinc-900 focus:border-emerald-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
                 />
               </label>
             </div>
-            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-zinc-50/70 px-3.5 py-3 dark:border-zinc-800 dark:bg-zinc-900/60">
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                GitHub Token（仅存本机浏览器）
+              </span>
+              <div className="relative">
+                <input
+                  type={showGitToken ? 'text' : 'password'}
+                  value={state.gitSync.token}
+                  onChange={(e) => {
+                    setGitFeedback(null);
+                    updateGitSync({ token: e.target.value });
+                  }}
+                  placeholder="github_pat_..."
+                  autoComplete="off"
+                  className="w-full rounded-lg border border-zinc-300 bg-white py-2 pr-10 pl-3 font-mono text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowGitToken((prev) => !prev)}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                  aria-label={showGitToken ? '隐藏 Token' : '显示 Token'}
+                >
+                  {showGitToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </label>
+
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-zinc-200 bg-zinc-50/70 px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-900/60">
               <div>
                 <div className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">
-                  2027 春节自动顺延（2/5 – 2/11）
+                  学习变动自动同步到 Git
                 </div>
-                <div className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-                  开启后春节 7 天不计入有效学习周，进度自动后移不焦虑
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  打卡、刷词或记卡壳后自动防抖提交，换设备打开自动拉取最新进度
                 </div>
               </div>
               <input
                 type="checkbox"
-                checked={state.schedule.skipSpringFestival}
-                onChange={(e) => updateSchedule({ skipSpringFestival: e.target.checked })}
+                checked={state.gitSync.autoSync}
+                onChange={(e) => updateGitSync({ autoSync: e.target.checked })}
                 className="h-4 w-4 shrink-0 rounded accent-emerald-600"
               />
             </label>
+
+            {/* 3 个同步操作按钮 */}
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                disabled={gitBusy !== null || syncStatus === 'syncing'}
+                onClick={handleTestGitConnection}
+                className="inline-flex items-center justify-center gap-1 rounded-lg border border-zinc-300 bg-white px-2 py-2 text-xs font-medium text-zinc-700 transition hover:border-emerald-500/50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+              >
+                {gitBusy === 'test' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                )}
+                <span>测试连接</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={gitBusy !== null || syncStatus === 'syncing'}
+                onClick={handlePushGit}
+                className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+              >
+                {gitBusy === 'push' || syncStatus === 'syncing' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CloudUpload className="h-3.5 w-3.5" />
+                )}
+                <span>保存到 Git</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={gitBusy !== null || syncStatus === 'syncing'}
+                onClick={handlePullGit}
+                className="inline-flex items-center justify-center gap-1 rounded-lg border border-zinc-300 bg-white px-2 py-2 text-xs font-medium text-zinc-700 transition hover:border-emerald-500/50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+              >
+                {gitBusy === 'pull' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CloudDownload className="h-3.5 w-3.5 text-emerald-500" />
+                )}
+                <span>拉取覆盖</span>
+              </button>
+            </div>
+
+            {/* 同步状态或操作反馈 */}
+            {(gitFeedback || syncMessage) && (
+              <div
+                className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
+                  gitFeedback
+                    ? gitFeedback.ok
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                    : syncStatus === 'error'
+                      ? 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                      : 'border-zinc-200 bg-zinc-50 text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300'
+                }`}
+              >
+                {gitFeedback ? (
+                  gitFeedback.ok ? (
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                  ) : (
+                    <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  )
+                ) : (
+                  <Cloud className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
+                )}
+                <span>{gitFeedback ? gitFeedback.message : syncMessage}</span>
+              </div>
+            )}
           </section>
 
-          {/* 3. 语音朗读偏好 */}
+          {/* 4. 语音朗读偏好（双引擎） */}
           <section className="space-y-3 border-t border-zinc-200 pt-5 dark:border-zinc-800">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
                 <Volume2 className="h-3.5 w-3.5 text-emerald-500" />
-                <span>语音朗读偏好（TTS）</span>
+                <span>语音朗读偏好（双引擎）</span>
               </div>
               <button
                 type="button"
@@ -320,6 +644,33 @@ export function SettingsDrawer() {
                   </>
                 )}
               </button>
+            </div>
+
+            {/* 语音引擎三选一 */}
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                发音引擎（手机端无声建议保持「自动」或「仅在线」）
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {ENGINE_OPTIONS.map((opt) => {
+                  const active = (state.speech.engine ?? 'auto') === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => updateSpeech({ engine: opt.value })}
+                      className={`flex flex-col items-center gap-0.5 rounded-xl border px-2 py-2.5 text-center transition ${
+                        active
+                          ? 'border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                          : 'border-zinc-200 bg-zinc-50/70 text-zinc-700 hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300'
+                      }`}
+                    >
+                      <span className="text-xs font-semibold">{opt.label}</span>
+                      <span className="text-[10px] leading-tight opacity-75">{opt.desc}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="space-y-2">
@@ -375,7 +726,7 @@ export function SettingsDrawer() {
             </div>
           </section>
 
-          {/* 4. AI 陪练接口 */}
+          {/* 5. AI 陪练接口 */}
           <section className="space-y-3 border-t border-zinc-200 pt-5 dark:border-zinc-800">
             <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
               <Cpu className="h-3.5 w-3.5 text-emerald-500" />
@@ -442,7 +793,7 @@ export function SettingsDrawer() {
                 </span>
                 <div className="relative">
                   <input
-                    type={showKey ? 'text' : 'password'}
+                    type={showAiKey ? 'text' : 'password'}
                     value={state.ai.apiKey}
                     onChange={(e) => {
                       setAiTestResult(null);
@@ -454,11 +805,11 @@ export function SettingsDrawer() {
                   />
                   <button
                     type="button"
-                    onClick={() => setShowKey((prev) => !prev)}
+                    onClick={() => setShowAiKey((prev) => !prev)}
                     className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-                    aria-label={showKey ? '隐藏 API Key' : '显示 API Key'}
+                    aria-label={showAiKey ? '隐藏 API Key' : '显示 API Key'}
                   >
-                    {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    {showAiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
               </label>
@@ -467,7 +818,7 @@ export function SettingsDrawer() {
                 <button
                   type="button"
                   disabled={testingAi}
-                  onClick={handleTestConnection}
+                  onClick={handleTestAiConnection}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-zinc-800 disabled:opacity-60 dark:bg-emerald-600 dark:hover:bg-emerald-500"
                 >
                   {testingAi ? (
@@ -510,7 +861,7 @@ export function SettingsDrawer() {
             </div>
           </section>
 
-          {/* 5. 离线数据备份 */}
+          {/* 6. 离线数据备份 */}
           <section className="space-y-3 border-t border-zinc-200 pt-5 dark:border-zinc-800">
             <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
               <Database className="h-3.5 w-3.5 text-emerald-500" />

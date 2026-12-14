@@ -3,13 +3,14 @@ import {
   ArrowRight,
   Award,
   BookOpen,
-  Calendar,
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Clock,
-  Flame,
+  Compass,
   Lightbulb,
   Mic,
   Minus,
@@ -17,9 +18,6 @@ import {
   Play,
   Plus,
   RotateCcw,
-  Settings,
-  Sparkles,
-  Target,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
@@ -31,11 +29,12 @@ import {
   WEEKS,
 } from '../data';
 import {
-  computeScheduleInfo,
-  computeStreak,
+  computePlanSummary,
+  getDayKey,
+  getRecommendedModeForDay,
   getTodayStr,
-  isSpringFestivalDate,
-  isWeekendDate,
+  getWeekDayRange,
+  isPlanDayCheckedIn,
 } from '../lib/schedule';
 import { isDue } from '../lib/sm2';
 import type { DailyStep } from '../types';
@@ -46,44 +45,45 @@ function formatTimer(totalSec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function shortDate(dateStr: string): string {
-  const parts = dateStr.split('-');
-  if (parts.length !== 3) return dateStr;
-  return `${parts[1]}/${parts[2]}`;
-}
-
 export default function TodayPage() {
   const {
     state,
     selectedWeek,
     setSelectedWeek,
     setActiveTab,
-    setSettingsOpen,
+    setCurrentPlanDay,
+    advanceToNextDay,
+    toggleDayCheckIn,
     toggleDayStep,
     updateWeekCheckIn,
   } = useApp();
 
   const todayStr = useMemo(() => getTodayStr(), []);
-  const [activeDate, setActiveDate] = useState<string>(todayStr);
   const [manualMode, setManualMode] = useState<'weekday' | 'weekend' | null>(null);
   const [principlesOpen, setPrinciplesOpen] = useState(false);
 
-  const scheduleInfo = useMemo(
-    () => computeScheduleInfo(state.schedule, todayStr),
-    [state.schedule, todayStr],
-  );
-  const streak = useMemo(
-    () => computeStreak(state.dayCheckIns, todayStr),
-    [state.dayCheckIns, todayStr],
+  const planSummary = useMemo(
+    () => computePlanSummary(state.schedule, state.dayCheckIns),
+    [state.schedule, state.dayCheckIns],
   );
 
-  const existingDayCheckIn = state.dayCheckIns[activeDate];
-  const autoMode: 'weekday' | 'weekend' = isWeekendDate(activeDate) ? 'weekend' : 'weekday';
+  const { currentDay, totalDays, currentWeek, dayInWeek, checkedInDaysCount, completionPercent, totalMinutesLogged } =
+    planSummary;
+
+  const currentDayKey = getDayKey(currentDay);
+  const existingDayCheckIn = state.dayCheckIns[currentDayKey];
+  const recommendedMode = getRecommendedModeForDay(currentDay);
   const activeMode: 'weekday' | 'weekend' =
-    manualMode ?? existingDayCheckIn?.mode ?? autoMode;
+    manualMode ?? existingDayCheckIn?.mode ?? recommendedMode;
+  const isCurrentDayCheckedIn = isPlanDayCheckedIn(state.dayCheckIns, currentDay);
 
   const steps: DailyStep[] = activeMode === 'weekend' ? WEEKEND_STEPS : WEEKDAY_STEPS;
   const completedIds = existingDayCheckIn?.completedStepIds ?? [];
+
+  // 切天时重置手动模式覆盖，让每天按推荐/已保存模式显示
+  useEffect(() => {
+    setManualMode(null);
+  }, [currentDay]);
 
   // 分段倒计时器状态
   const [activeStepId, setActiveStepId] = useState<string>(steps[0]?.id ?? '');
@@ -91,7 +91,6 @@ export default function TodayPage() {
   const [timerRunning, setTimerRunning] = useState(false);
   const [timerFinished, setTimerFinished] = useState(false);
 
-  // 切换模式时同步选中第一个未完成步骤或第一步
   useEffect(() => {
     const firstPending = steps.find((s) => !completedIds.includes(s.id)) ?? steps[0];
     if (firstPending) {
@@ -100,9 +99,9 @@ export default function TodayPage() {
       setTimerRunning(false);
       setTimerFinished(false);
     }
-    // 仅在模式切换或日期切换时重设计时器焦点
+    // 仅在模式或计划天数切换时重设计时器焦点
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeMode, activeDate]);
+  }, [activeMode, currentDay]);
 
   useEffect(() => {
     if (!timerRunning) return;
@@ -135,27 +134,22 @@ export default function TodayPage() {
   const vocabStats = useMemo(() => {
     const total = VOCAB_LIST.length;
     let learned = 0;
-    let mastered = 0;
     let dueCount = 0;
     for (const item of VOCAB_LIST) {
       const s = state.sm2Vocab[item.id];
       if (s && s.repetitions >= 1) learned += 1;
-      if (s && s.interval >= 6) mastered += 1;
       if (isDue(s, todayStr)) dueCount += 1;
     }
     return {
       total,
       learned,
-      mastered,
       dueCount,
       pct: total > 0 ? Math.round((learned / total) * 100) : 0,
     };
   }, [state.sm2Vocab, todayStr]);
 
-  const currentWeekPlan =
-    WEEKS.find((w) => w.week === scheduleInfo.currentWeek) ?? WEEKS[0];
-  const selectedWeekPlan =
-    WEEKS.find((w) => w.week === selectedWeek) ?? WEEKS[0];
+  const currentWeekPlan = WEEKS.find((w) => w.week === currentWeek) ?? WEEKS[0];
+  const selectedWeekPlan = WEEKS.find((w) => w.week === selectedWeek) ?? WEEKS[0];
   const selectedWeekCheckIn = state.weekCheckIns[selectedWeek] ?? {
     vocabDone: false,
     phrasesDone: false,
@@ -164,10 +158,15 @@ export default function TodayPage() {
     milestonePassed: false,
     biggestBlocker: '',
   };
-  const selectedWeekRange = scheduleInfo.weekDateRanges.find((r) => r.week === selectedWeek);
+  const selectedWeekRange = getWeekDayRange(selectedWeek);
+  const selectedWeekDays = useMemo(() => {
+    const arr: number[] = [];
+    for (let d = selectedWeekRange.startDay; d <= selectedWeekRange.endDay; d += 1) {
+      arr.push(d);
+    }
+    return arr;
+  }, [selectedWeekRange.startDay, selectedWeekRange.endDay]);
 
-  const isSelectedDateSpringBreak =
-    state.schedule.skipSpringFestival && isSpringFestivalDate(activeDate);
   const completedStepsCount = steps.filter((s) => completedIds.includes(s.id)).length;
   const loggedMinutes = steps
     .filter((s) => completedIds.includes(s.id))
@@ -181,68 +180,63 @@ export default function TodayPage() {
 
   return (
     <div className="space-y-6">
-      {/* 1. 顶部工程风驾驶舱卡片 */}
+      {/* 1. 顶部工程风驾驶舱卡片（纯计划天数 + 打卡天数） */}
       <section className="overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-xs dark:border-zinc-800 dark:bg-zinc-900/90">
         <div className="border-b border-zinc-200/80 bg-gradient-to-r from-emerald-500/12 via-emerald-500/5 to-transparent px-5 py-4 dark:border-zinc-800">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-2.5 py-0.5 font-mono text-xs font-semibold text-white">
-                  WEEK {scheduleInfo.currentWeek} / 8
+                  第 {currentDay} / {totalDays} 天
                 </span>
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                <span className="inline-flex items-center rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                  第 {currentWeek} 周 · 第 {dayInWeek}/7 天
+                </span>
+                <span className="inline-flex items-center rounded-full border border-zinc-200 bg-white/80 px-2.5 py-0.5 text-xs font-medium text-zinc-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
                   {activeMode === 'weekend' ? '周末强化 · 3h 模式' : '工作日突击 · 90m 模式'}
                 </span>
-                {activeDate !== todayStr && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300">
-                    补卡日期：{activeDate}
-                  </span>
-                )}
               </div>
               <h1 className="text-lg font-bold tracking-tight text-zinc-900 sm:text-xl dark:text-zinc-50">
-                第 {scheduleInfo.currentWeek} 周 · {currentWeekPlan?.titleZh}
+                W{currentWeek} · {currentWeekPlan?.titleZh}
               </h1>
               <p className="text-xs text-zinc-600 sm:text-sm dark:text-zinc-400">
                 {currentWeekPlan?.focusZh}
               </p>
             </div>
 
+            {/* 切天 + 模式切换 + 打卡/推进控制组 */}
             <div className="flex flex-wrap items-center gap-2">
-              {/* 日期选择（弹性补卡） */}
-              <div className="flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-2.5 py-1.5 dark:border-zinc-700 dark:bg-zinc-950">
-                <Calendar className="h-3.5 w-3.5 text-emerald-500" />
-                <input
-                  type="date"
-                  aria-label="选择打卡日期"
-                  value={activeDate}
-                  onChange={(e) => {
-                    if (e.target.value) {
-                      setActiveDate(e.target.value);
-                      setManualMode(null);
-                    }
-                  }}
-                  className="bg-transparent font-mono text-xs text-zinc-800 focus:outline-none dark:text-zinc-200"
-                />
-                {activeDate !== todayStr && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveDate(todayStr);
-                      setManualMode(null);
-                    }}
-                    className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-300"
-                  >
-                    回今天
-                  </button>
-                )}
+              {/* 上一天 / 下一天 */}
+              <div className="inline-flex items-center rounded-xl border border-zinc-200 bg-white p-0.5 dark:border-zinc-700 dark:bg-zinc-950">
+                <button
+                  type="button"
+                  disabled={currentDay <= 1}
+                  onClick={() => setCurrentPlanDay(currentDay - 1)}
+                  className="inline-flex items-center gap-0.5 rounded-lg px-2 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  <span>上一天</span>
+                </button>
+                <span className="px-2 font-mono text-xs font-bold text-emerald-600 tabular-nums dark:text-emerald-400">
+                  D{currentDay}
+                </span>
+                <button
+                  type="button"
+                  disabled={currentDay >= totalDays}
+                  onClick={() => setCurrentPlanDay(currentDay + 1)}
+                  className="inline-flex items-center gap-0.5 rounded-lg px-2 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                >
+                  <span>下一天</span>
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
               </div>
 
-              {/* 模式一键切换 */}
+              {/* 工作日 / 周末自由切换 */}
               <div className="inline-flex rounded-xl border border-zinc-200 bg-zinc-100/80 p-0.5 dark:border-zinc-700 dark:bg-zinc-950">
                 <button
                   type="button"
                   onClick={() => setManualMode('weekday')}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                  className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
                     activeMode === 'weekday'
                       ? 'bg-white text-emerald-700 shadow-xs dark:bg-zinc-800 dark:text-emerald-300'
                       : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
@@ -253,7 +247,7 @@ export default function TodayPage() {
                 <button
                   type="button"
                   onClick={() => setManualMode('weekend')}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                  className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
                     activeMode === 'weekend'
                       ? 'bg-white text-emerald-700 shadow-xs dark:bg-zinc-800 dark:text-emerald-300'
                       : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
@@ -263,71 +257,79 @@ export default function TodayPage() {
                 </button>
               </div>
 
+              {/* 打卡本日 / 已打卡 */}
               <button
                 type="button"
-                onClick={() => setSettingsOpen(true)}
-                className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-600 transition hover:border-emerald-500/50 hover:text-emerald-600 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
-                title="调整起始日、入职日与春节顺延"
+                onClick={() => toggleDayCheckIn(currentDay, activeMode)}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition active:scale-[0.98] ${
+                  isCurrentDayCheckedIn
+                    ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300'
+                    : 'border border-emerald-600 bg-white text-emerald-700 hover:bg-emerald-50 dark:bg-zinc-950 dark:text-emerald-300 dark:hover:bg-emerald-500/10'
+                }`}
               >
-                <Settings className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">排期设置</span>
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>{isCurrentDayCheckedIn ? '已打卡 ✓' : '打卡本日'}</span>
+              </button>
+
+              {/* 完成并进入下一天 */}
+              <button
+                type="button"
+                onClick={advanceToNextDay}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-500 active:scale-[0.98]"
+              >
+                <span>
+                  {currentDay >= totalDays ? '标记结业收官 ✓' : '完成并进入下一天'}
+                </span>
+                {currentDay < totalDays && <ArrowRight className="h-3.5 w-3.5" />}
               </button>
             </div>
           </div>
         </div>
 
-        {/* 春节顺延温馨提示 */}
-        {(scheduleInfo.isSpringBreak || isSelectedDateSpringBreak) && (
-          <div className="flex items-center gap-2.5 border-b border-amber-500/20 bg-amber-500/10 px-5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
-            <Sparkles className="h-4 w-4 shrink-0 text-amber-500" />
-            <span>
-              当前处于 <strong>2027 春节自动顺延期（2/5 – 2/11）</strong>，系统已自动跳过这 7 天不计入周进度；放心过年，想保持语感也可随时补刷闪卡！
-            </span>
-          </div>
-        )}
-
-        {/* 4 项核心仪表指标 */}
+        {/* 4 张核心 KPI 仪表卡 */}
         <div className="grid grid-cols-2 divide-x divide-y divide-zinc-200/80 sm:grid-cols-4 sm:divide-y-0 dark:divide-zinc-800">
+          {/* 1. 学习计划天数 */}
           <div className="p-4">
             <div className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
-              <Target className="h-3.5 w-3.5 text-emerald-500" />
-              <span>距入职倒计时</span>
+              <Compass className="h-3.5 w-3.5 text-emerald-500" />
+              <span>学习计划天数</span>
+            </div>
+            <div className="mt-1.5 flex items-baseline gap-1.5">
+              <span className="font-mono text-2xl font-bold text-zinc-900 tabular-nums dark:text-zinc-50">
+                第 {currentDay}
+              </span>
+              <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">
+                / {totalDays} 天 ({completionPercent}%)
+              </span>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+              <div
+                className="h-full rounded-full bg-emerald-500 transition-all"
+                style={{ width: `${completionPercent}%` }}
+              />
+            </div>
+          </div>
+
+          {/* 2. 累计打卡天数 */}
+          <div className="p-4">
+            <div className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+              <span>累计打卡天数</span>
             </div>
             <div className="mt-1.5 flex items-baseline gap-1">
-              <span className="font-mono text-2xl font-bold text-zinc-900 tabular-nums dark:text-zinc-50">
-                {scheduleInfo.daysToOnboarding >= 0
-                  ? scheduleInfo.daysToOnboarding
-                  : Math.abs(scheduleInfo.daysToOnboarding)}
+              <span className="font-mono text-2xl font-bold text-emerald-600 tabular-nums dark:text-emerald-400">
+                {checkedInDaysCount}
               </span>
               <span className="text-xs text-zinc-500 dark:text-zinc-400">
-                {scheduleInfo.daysToOnboarding > 0
-                  ? '天'
-                  : scheduleInfo.daysToOnboarding === 0
-                    ? '天 · 今日启航'
-                    : '天（已入职）'}
+                / {totalDays} 天
               </span>
             </div>
             <div className="mt-1 font-mono text-[11px] text-zinc-400">
-              目标：{state.schedule.onboardingDate}
+              累计学习时长：{totalMinutesLogged} 分钟
             </div>
           </div>
 
-          <div className="p-4">
-            <div className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
-              <Flame className="h-3.5 w-3.5 text-amber-500" />
-              <span>连续打卡 Streak</span>
-            </div>
-            <div className="mt-1.5 flex items-baseline gap-1">
-              <span className="font-mono text-2xl font-bold text-zinc-900 tabular-nums dark:text-zinc-50">
-                {streak}
-              </span>
-              <span className="text-xs text-zinc-500 dark:text-zinc-400">天</span>
-            </div>
-            <div className="mt-1 text-[11px] text-zinc-400">
-              累计已打 {Object.values(state.dayCheckIns).filter((d) => d.completedStepIds.length > 0).length} 天
-            </div>
-          </div>
-
+          {/* 3. 词汇掌握进度 */}
           <div className="p-4">
             <div className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
               <BookOpen className="h-3.5 w-3.5 text-emerald-500" />
@@ -349,10 +351,11 @@ export default function TodayPage() {
             </div>
           </div>
 
+          {/* 4. 本日步骤进度 */}
           <div className="p-4">
             <div className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
               <Clock className="h-3.5 w-3.5 text-emerald-500" />
-              <span>今日已打卡进度</span>
+              <span>本日步骤进度</span>
             </div>
             <div className="mt-1.5 flex items-baseline gap-1.5">
               <span className="font-mono text-2xl font-bold text-emerald-600 tabular-nums dark:text-emerald-400">
@@ -367,25 +370,25 @@ export default function TodayPage() {
               onClick={() => setActiveTab('flashcards')}
               className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 hover:underline dark:text-emerald-400"
             >
-              <span>今日待复习 {vocabStats.dueCount} 词 →</span>
+              <span>待复习词汇 {vocabStats.dueCount} 个 →</span>
             </button>
           </div>
         </div>
       </section>
 
-      {/* 2. 今晚学习流 + 分段倒计时器 */}
+      {/* 2. 本日学习流 + 分段倒计时器 */}
       <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/90">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h2 className="flex items-center gap-2 text-base font-bold text-zinc-900 dark:text-zinc-50">
               <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
               <span>
-                {activeDate === todayStr ? '今晚学习流' : `${activeDate} 学习流补卡`}（
+                第 {currentDay} 天学习流（
                 {activeMode === 'weekend' ? '周末 3 小时强化' : '工作日 90 分钟极速流'}）
               </span>
             </h2>
             <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-              按步骤开启番茄倒计时，完成即勾选，点击「前往练习」直达对应训练模块
+              按步骤开启分段倒计时，勾选任意一步自动计入本日打卡，点击「前往练习」直达对应训练模块
             </p>
           </div>
 
@@ -399,11 +402,9 @@ export default function TodayPage() {
                 <div className="flex items-baseline gap-2">
                   <span
                     className={`font-mono text-2xl font-bold tracking-tight tabular-nums ${
-                      timerFinished
+                      timerFinished || timerRunning
                         ? 'text-emerald-600 dark:text-emerald-400'
-                        : timerRunning
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-zinc-900 dark:text-zinc-100'
+                        : 'text-zinc-900 dark:text-zinc-100'
                     }`}
                   >
                     {formatTimer(remainingSec)}
@@ -464,7 +465,7 @@ export default function TodayPage() {
                     type="button"
                     onClick={() =>
                       toggleDayStep(
-                        activeDate,
+                        currentDay,
                         activeMode,
                         currentTimerStep.id,
                         currentTimerStep.minutes,
@@ -501,7 +502,7 @@ export default function TodayPage() {
                   <button
                     type="button"
                     onClick={() =>
-                      toggleDayStep(activeDate, activeMode, step.id, step.minutes)
+                      toggleDayStep(currentDay, activeMode, step.id, step.minutes)
                     }
                     aria-label={done ? `取消完成 ${step.titleZh}` : `勾选完成 ${step.titleZh}`}
                     className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition ${
@@ -566,15 +567,15 @@ export default function TodayPage() {
         </div>
       </section>
 
-      {/* 3. 8 周路线图与弹性打卡表 */}
+      {/* 3. 8 周路线图与按天打卡网格 */}
       <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/90">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-bold text-zinc-900 dark:text-zinc-50">
-              8 周突击路线图 & 周度弹性打卡
+              8 周突击路线图（56 天自由推进 & 按天打卡）
             </h2>
             <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-              点击任意周次查看详细目标、词组/话术范围并随时勾选补卡
+              点击任意周次查看本周 7 天打卡网格，随时切天学习或随手补卡，无需焦虑日历
             </p>
           </div>
           <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">
@@ -585,14 +586,11 @@ export default function TodayPage() {
         {/* 8 周网格选择器 */}
         <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           {WEEKS.map((w) => {
-            const range = scheduleInfo.weekDateRanges.find((r) => r.week === w.week);
+            const range = getWeekDayRange(w.week);
+            const weekChecked = planSummary.getWeekCheckedCount(w.week);
             const wc = state.weekCheckIns[w.week];
-            const isCurrent = scheduleInfo.currentWeek === w.week;
+            const isCurrent = currentWeek === w.week;
             const isSelected = selectedWeek === w.week;
-            const doneCount =
-              (wc?.vocabDone ? 1 : 0) +
-              (wc?.phrasesDone ? 1 : 0) +
-              (wc?.deliverableDone ? 1 : 0);
 
             return (
               <button
@@ -608,7 +606,7 @@ export default function TodayPage() {
                 <div>
                   <div className="flex items-center justify-between gap-1">
                     <span className="font-mono text-xs font-bold text-emerald-600 dark:text-emerald-400">
-                      W{w.week}
+                      W{w.week} · 第 {range.startDay}–{range.endDay} 天
                     </span>
                     <div className="flex items-center gap-1">
                       {w.milestoneTest && (
@@ -619,12 +617,12 @@ export default function TodayPage() {
                               : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                           }`}
                         >
-                          {wc?.milestonePassed ? '验收通过' : '自测周'}
+                          {wc?.milestonePassed ? '验收过' : '自测'}
                         </span>
                       )}
                       {isCurrent && (
                         <span className="rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] font-medium text-white dark:bg-zinc-100 dark:text-zinc-900">
-                          本周
+                          当前
                         </span>
                       )}
                     </div>
@@ -632,11 +630,6 @@ export default function TodayPage() {
                   <div className="mt-1 line-clamp-1 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                     {w.titleZh}
                   </div>
-                  {range && (
-                    <div className="mt-0.5 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
-                      {shortDate(range.start)} – {shortDate(range.end)}
-                    </div>
-                  )}
                 </div>
 
                 <div className="mt-2.5 flex items-center justify-between">
@@ -650,8 +643,8 @@ export default function TodayPage() {
                       />
                     ))}
                   </div>
-                  <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
-                    {doneCount}/3 · {wc?.mockCallsCount ?? 0}电
+                  <span className="font-mono text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
+                    打卡 {weekChecked}/7 天
                   </span>
                 </div>
               </button>
@@ -659,7 +652,7 @@ export default function TodayPage() {
           })}
         </div>
 
-        {/* 当前选中周详情与打卡面板 */}
+        {/* 当前选中周详情 + 7 天按天打卡网格 */}
         {selectedWeekPlan && (
           <div className="mt-4 rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4 sm:p-5 dark:border-zinc-800 dark:bg-zinc-950/70">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
@@ -671,11 +664,10 @@ export default function TodayPage() {
                   <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-50">
                     {selectedWeekPlan.titleZh}
                   </h3>
-                  {selectedWeekRange && (
-                    <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">
-                      ({selectedWeekRange.start} ~ {selectedWeekRange.end})
-                    </span>
-                  )}
+                  <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">
+                    （第 {selectedWeekRange.startDay} – {selectedWeekRange.endDay} 天 · 已打卡{' '}
+                    {planSummary.getWeekCheckedCount(selectedWeek)}/7 天）
+                  </span>
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
                   核心目标：{selectedWeekPlan.focusZh}
@@ -707,14 +699,89 @@ export default function TodayPage() {
               </div>
             </div>
 
-            <div className="mt-3 rounded-xl border border-zinc-200/80 bg-white px-3.5 py-2.5 text-xs text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
+            {/* 本周 7 天打卡网格（点击切天或直接打卡） */}
+            <div className="mt-4">
+              <div className="mb-2 flex items-center justify-between text-xs">
+                <span className="font-semibold text-zinc-700 dark:text-zinc-200">
+                  W{selectedWeek} 每日打卡点（点击切换学习该天，点右侧圆圈快速打卡/补卡）
+                </span>
+                <span className="font-mono text-[11px] text-zinc-400">
+                  D1–D5 工作日 · D6–D7 周末强化
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+                {selectedWeekDays.map((dayNum, idx) => {
+                  const checked = isPlanDayCheckedIn(state.dayCheckIns, dayNum);
+                  const isActiveDay = currentDay === dayNum;
+                  const recMode = getRecommendedModeForDay(dayNum);
+                  const entry = state.dayCheckIns[getDayKey(dayNum)];
+                  const stepCnt = entry?.completedStepIds.length ?? 0;
+
+                  return (
+                    <div
+                      key={dayNum}
+                      className={`flex items-center justify-between gap-1.5 rounded-xl border p-2.5 transition ${
+                        isActiveDay
+                          ? 'border-emerald-500 bg-emerald-500/12 ring-1 ring-emerald-500/30'
+                          : checked
+                            ? 'border-emerald-500/35 bg-emerald-500/6 dark:bg-emerald-500/8'
+                            : 'border-zinc-200 bg-white hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-700'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setCurrentPlanDay(dayNum)}
+                        className="min-w-0 flex-1 text-left"
+                        title={`切换到第 ${dayNum} 天学习`}
+                      >
+                        <div className="flex items-center gap-1">
+                          <span className="font-mono text-xs font-bold text-zinc-900 dark:text-zinc-50">
+                            Day {dayNum}
+                          </span>
+                          {idx >= 5 && (
+                            <span className="rounded bg-amber-500/15 px-1 text-[9px] font-semibold text-amber-700 dark:text-amber-300">
+                              3h
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-zinc-500 dark:text-zinc-400">
+                          {checked
+                            ? stepCnt > 0
+                              ? `已打卡 · ${stepCnt}步`
+                              : '已打卡'
+                            : isActiveDay
+                              ? '当前进行'
+                              : '未打卡'}
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => toggleDayCheckIn(dayNum, recMode)}
+                        aria-label={checked ? `取消第 ${dayNum} 天打卡` : `打卡第 ${dayNum} 天`}
+                        title={checked ? '取消打卡' : '快捷打卡'}
+                        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition ${
+                          checked
+                            ? 'border-emerald-600 bg-emerald-600 text-white'
+                            : 'border-zinc-300 bg-zinc-50 text-transparent hover:border-emerald-500 dark:border-zinc-700 dark:bg-zinc-950'
+                        }`}
+                      >
+                        <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="mt-4 rounded-xl border border-zinc-200/80 bg-white px-3.5 py-2.5 text-xs text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
               <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                周末交付产出：
+                本周交付产出：
               </span>
               {selectedWeekPlan.deliverableZh}
             </div>
 
-            {/* 打卡勾选控件 */}
+            {/* 周度里程碑勾选控件 */}
             <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-zinc-200 bg-white px-3 py-2.5 transition hover:border-emerald-500/50 dark:border-zinc-800 dark:bg-zinc-900">
                 <input
@@ -754,7 +821,7 @@ export default function TodayPage() {
                   className="h-4 w-4 rounded accent-emerald-600"
                 />
                 <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
-                  周末产出已完成
+                  本周产出已完成
                 </span>
               </label>
 
@@ -909,7 +976,7 @@ export default function TodayPage() {
           <div className="flex items-center gap-2">
             <Lightbulb className="h-4 w-4 text-emerald-500" />
             <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              高效突击 {STUDY_PRINCIPLES.length} 条实战原则（入职前时刻提醒自己）
+              高效突击 {STUDY_PRINCIPLES.length} 条实战原则（随时提醒自己）
             </span>
           </div>
           {principlesOpen ? (

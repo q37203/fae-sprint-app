@@ -215,6 +215,7 @@ export function SystemDiagram() {
   const activeIndex = orderedNodes.findIndex((n) => n.id === activeNode?.id);
 
   const handleSpeak = (key: string, text: string) => {
+    if (!text.trim()) return;
     if (speakingKey === key) {
       stopSpeaking();
       setSpeakingKey(null);
@@ -224,7 +225,9 @@ export function SystemDiagram() {
     speakText(text, {
       accent: state.speech.accent,
       rate: state.speech.rate,
+      engine: state.speech.engine,
       onEnd: () => setSpeakingKey((cur) => (cur === key ? null : cur)),
+      onError: () => setSpeakingKey((cur) => (cur === key ? null : cur)),
     });
   };
 

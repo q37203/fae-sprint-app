@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bgGlow" cx="50%" cy="42%" r="62%">
+      <stop offset="0%" stop-color="#064e3b" stop-opacity="0.55" />
+      <stop offset="65%" stop-color="#09090b" stop-opacity="1" />
+      <stop offset="100%" stop-color="#09090b" stop-opacity="1" />
+    </radialGradient>
+    <linearGradient id="emeraldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34d399" />
+      <stop offset="55%" stop-color="#10b981" />
+      <stop offset="100%" stop-color="#059669" />
+    </linearGradient>
+    <linearGradient id="signalGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#10b981" />
+      <stop offset="100%" stop-color="#6ee7b7" />
+    </linearGradient>
+  </defs>
+
+  <!-- Base rounded background -->
+  <rect width="512" height="512" rx="108" fill="#09090b" />
+  <rect width="512" height="512" rx="108" fill="url(#bgGlow)" />
+
+  <!-- Subtle precision guidance grid lines (AB-Line rows) -->
+  <g stroke="#10b981" stroke-opacity="0.14" stroke-width="2">
+    <line x1="88" y1="388" x2="176" y2="256" />
+    <line x1="156" y1="424" x2="220" y2="256" />
+    <line x1="256" y1="436" x2="256" y2="256" />
+    <line x1="356" y1="424" x2="292" y2="256" />
+    <line x1="424" y1="388" x2="336" y2="256" />
+  </g>
+
+  <!-- Outer subtle technical ring -->
+  <circle cx="256" cy="272" r="154" fill="none" stroke="#10b981" stroke-opacity="0.18" stroke-width="3" stroke-dasharray="10 10" />
+
+  <!-- Tractor Auto-Steer Wheel Rim -->
+  <circle cx="256" cy="272" r="120" fill="none" stroke="url(#emeraldGrad)" stroke-width="26" />
+  <circle cx="256" cy="272" r="120" fill="none" stroke="#a7f3d0" stroke-opacity="0.3" stroke-width="3" />
+
+  <!-- 3 Engineering Spokes -->
+  <g stroke="url(#emeraldGrad)" stroke-width="22" stroke-linecap="round">
+    <line x1="256" y1="272" x2="154" y2="244" />
+    <line x1="256" y1="272" x2="358" y2="244" />
+    <line x1="256" y1="272" x2="256" y2="386" />
+  </g>
+
+  <!-- Center GNSS Reticle Hub -->
+  <circle cx="256" cy="272" r="34" fill="#09090b" stroke="#34d399" stroke-width="10" />
+  <circle cx="256" cy="272" r="11" fill="#ecfdf5" />
+
+  <!-- RTK Satellite Signal Arcs (Top) -->
+  <g fill="none" stroke="url(#signalGrad)" stroke-linecap="round">
+    <path d="M 210 124 A 66 66 0 0 1 302 124" stroke-width="12" stroke-opacity="0.95" />
+    <path d="M 180 94 A 108 108 0 0 1 332 94" stroke-width="10" stroke-opacity="0.65" />
+  </g>
+
+  <!-- RTK Satellite Fixed Beacon Dot -->
+  <circle cx="256" cy="146" r="11" fill="#6ee7b7" />
+  <circle cx="256" cy="146" r="20" fill="#10b981" fill-opacity="0.22" />
+</svg>

@@ -30,3 +30,5 @@ export {
   buildEmailPolishPrompt,
   EXTERNAL_AI_LINKS,
 } from './prompts';
+
+export * from './vocabDetails';

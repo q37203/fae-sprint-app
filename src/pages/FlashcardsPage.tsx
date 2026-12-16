@@ -1,19 +1,24 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowUpRight,
   BookOpen,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Image as ImageIcon,
+  ImageOff,
   Keyboard,
   Layers,
   List,
+  Maximize2,
   RotateCw,
   Search,
   Sparkles,
   Volume2,
 } from 'lucide-react';
+import { resolveVocabImageUrl, VocabDetailModal } from '../components/VocabDetailModal';
 import { useApp } from '../context/AppContext';
-import { VOCAB_GROUP_LABELS, VOCAB_LIST } from '../data';
+import { VOCAB_DETAILS, VOCAB_GROUP_LABELS, VOCAB_LIST } from '../data';
 import { getTodayStr } from '../lib/schedule';
 import { isDue, previewNextInterval } from '../lib/sm2';
 import { speakText } from '../lib/speech';
@@ -81,6 +86,10 @@ export default function FlashcardsPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedListId, setExpandedListId] = useState<string | null>(null);
   const [sessionReviewed, setSessionReviewed] = useState(0);
+  const [detailTarget, setDetailTarget] = useState<{ item: VocabItem; imageIndex: number } | null>(
+    null,
+  );
+  const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({});
 
   // 按筛选条件过滤的词库
   const filteredPool = useMemo<VocabItem[]>(() => {
@@ -120,23 +129,28 @@ export default function FlashcardsPage() {
     };
   }, [filteredPool, state.sm2Vocab, todayStr]);
 
-  // 词表速查过滤
+  // 词表速查过滤（支持同时搜术语、释义、白话用途与例句）
   const searchedList = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return filteredPool;
-    return filteredPool.filter(
-      (v) =>
+    return filteredPool.filter((v) => {
+      const detail = VOCAB_DETAILS[v.id];
+      return (
         v.en.toLowerCase().includes(q) ||
         v.zh.toLowerCase().includes(q) ||
         v.exampleEn.toLowerCase().includes(q) ||
-        v.exampleZh.toLowerCase().includes(q),
-    );
+        v.exampleZh.toLowerCase().includes(q) ||
+        (detail?.whatIsItZh.toLowerCase().includes(q) ?? false) ||
+        (detail?.purposeZh.toLowerCase().includes(q) ?? false)
+      );
+    });
   }, [filteredPool, searchQuery]);
 
   // 确保索引安全不越界
   const safeIndex = activeQueue.length > 0 ? Math.min(cardIndex, activeQueue.length - 1) : 0;
   const currentCard: VocabItem | undefined = activeQueue[safeIndex];
   const currentSm2 = currentCard ? state.sm2Vocab[currentCard.id] : undefined;
+  const currentDetail = currentCard ? VOCAB_DETAILS[currentCard.id] : undefined;
 
   // 筛选或队列模式切换时归位
   useEffect(() => {
@@ -164,14 +178,17 @@ export default function FlashcardsPage() {
       if (queueMode === 'all') {
         setCardIndex((prev) => (prev + 1 < activeQueue.length ? prev + 1 : 0));
       } else {
-        // due 模式下被评分后的词会离开今日到期队列，因此保留在 safeIndex 即可自动切换下一张
         setCardIndex((prev) => (prev >= activeQueue.length - 1 ? 0 : prev));
       }
     },
     [currentCard, rateVocab, queueMode, activeQueue.length],
   );
 
-  // 键盘快捷键：Space 翻转、1-4 评分、R 朗读、左右方向键切卡
+  const markThumbBroken = (file: string) => {
+    setBrokenThumbs((prev) => (prev[file] ? prev : { ...prev, [file]: true }));
+  };
+
+  // 键盘快捷键：Space 翻转、1-4 评分、R 朗读、I 图解用途、左右方向键切卡
   useEffect(() => {
     if (viewMode !== 'cards' || settingsOpen || !currentCard) return;
 
@@ -186,6 +203,15 @@ export default function FlashcardsPage() {
       ) {
         return;
       }
+
+      if (e.key === 'i' || e.key === 'I') {
+        e.preventDefault();
+        setDetailTarget((prev) => (prev ? null : { item: currentCard, imageIndex: 0 }));
+        return;
+      }
+
+      // 弹窗打开时把其他快捷键留给弹窗内部处理
+      if (detailTarget) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -226,7 +252,17 @@ export default function FlashcardsPage() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [viewMode, settingsOpen, currentCard, flipped, handleSpeak, handleRate, queueMode, activeQueue.length]);
+  }, [
+    viewMode,
+    settingsOpen,
+    currentCard,
+    detailTarget,
+    flipped,
+    handleSpeak,
+    handleRate,
+    queueMode,
+    activeQueue.length,
+  ]);
 
   const getMasteryBadge = (id: string) => {
     const s = state.sm2Vocab[id];
@@ -259,7 +295,7 @@ export default function FlashcardsPage() {
               <span>农机核心词汇闪卡（SM-2 间隔重复）</span>
             </h1>
             <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-              覆盖 A–F 六大组农机自动驾驶高频词 · 支持多口音朗读与记忆曲线自动排期
+              覆盖 A–F 六大组 105 条农机高频词 · 配实景多图与零基础白话用途图解
             </p>
           </div>
 
@@ -303,7 +339,7 @@ export default function FlashcardsPage() {
                       : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400'
                   }`}
                 >
-                  今日待复习 ({stats.dueCount})
+                  待复习 ({stats.dueCount})
                 </button>
                 <button
                   type="button"
@@ -457,18 +493,18 @@ export default function FlashcardsPage() {
             <div className="flex items-center justify-between px-1 text-xs text-zinc-500 dark:text-zinc-400">
               <span className="font-mono">
                 {queueMode === 'due'
-                  ? `今日剩余待复习：${activeQueue.length} 词`
+                  ? `剩余待复习：${activeQueue.length} 词`
                   : `第 ${safeIndex + 1} / ${activeQueue.length} 词`}
               </span>
               <span className="hidden items-center gap-1.5 sm:inline-flex">
                 <Keyboard className="h-3.5 w-3.5" />
-                <span>Space 翻转 · 1-4 评分 · R 朗读</span>
+                <span>Space 翻转 · 1-4 评分 · R 朗读 · I 图解用途</span>
               </span>
             </div>
 
             {/* 3D 翻转卡片容器 */}
             <div
-              className="perspective-1000 relative h-[440px] w-full cursor-pointer select-none sm:h-[395px]"
+              className="perspective-1000 relative h-[540px] w-full cursor-pointer select-none sm:h-[505px]"
               onClick={() => setFlipped((prev) => !prev)}
             >
               <div
@@ -476,7 +512,7 @@ export default function FlashcardsPage() {
                   flipped ? 'rotate-y-180' : ''
                 }`}
               >
-                {/* 正面 */}
+                {/* ==================== 正面 ==================== */}
                 <div className="backface-hidden absolute inset-0 flex flex-col justify-between overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm sm:p-6 dark:border-zinc-800 dark:bg-zinc-900">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -503,27 +539,43 @@ export default function FlashcardsPage() {
                     <p className="mt-2 font-mono text-sm text-zinc-500 sm:text-base dark:text-zinc-400">
                       {currentCard.ipa}
                     </p>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleSpeak(currentCard.en);
-                      }}
-                      className="mt-5 inline-flex items-center gap-2 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
-                    >
-                      <Volume2 className="h-4 w-4" />
-                      <span>朗读发音 (R)</span>
-                    </button>
+
+                    <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSpeak(currentCard.en);
+                        }}
+                        className="inline-flex items-center gap-2 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
+                      >
+                        <Volume2 className="h-4 w-4" />
+                        <span>朗读发音 (R)</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDetailTarget({ item: currentCard, imageIndex: 0 });
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/40 bg-sky-500/10 px-4 py-2 text-xs font-semibold text-sky-700 transition hover:bg-sky-500/20 dark:text-sky-300"
+                      >
+                        <ImageIcon className="h-4 w-4" />
+                        <span>看图与用途 (I)</span>
+                      </button>
+                    </div>
                   </div>
 
                   <div className="flex items-center justify-center gap-1.5 text-center text-xs text-zinc-400 dark:text-zinc-500">
                     <RotateCw className="h-3.5 w-3.5 shrink-0" />
-                    <span>点击翻转卡片或按空格键查看释义与 FAE 实战例句</span>
+                    <span>点击翻转卡片或按空格键查看释义、配图与实战例句</span>
                   </div>
                 </div>
 
-                {/* 背面 */}
-                <div className="backface-hidden rotate-y-180 absolute inset-0 flex flex-col justify-between gap-3 overflow-y-auto rounded-2xl border border-emerald-500/40 bg-white p-4 shadow-sm sm:p-6 dark:border-emerald-500/30 dark:bg-zinc-900">
+                {/* ==================== 背面 ==================== */}
+                <div className="backface-hidden rotate-y-180 absolute inset-0 flex flex-col justify-between gap-2.5 overflow-y-auto rounded-2xl border border-emerald-500/40 bg-white p-4 shadow-sm sm:gap-3 sm:p-5 dark:border-emerald-500/30 dark:bg-zinc-900">
+                  {/* 顶栏术语 + 读词 */}
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1 flex flex-col gap-0.5 sm:flex-row sm:flex-wrap sm:items-baseline sm:gap-x-2">
                       <span className="break-words text-sm font-bold text-zinc-900 sm:text-base dark:text-zinc-50">
@@ -546,19 +598,85 @@ export default function FlashcardsPage() {
                     </button>
                   </div>
 
-                  <div className="my-auto space-y-3 sm:space-y-4">
+                  {/* 中部核心区：中文释义 + 配图预览条 + 用途摘要 + 例句 */}
+                  <div className="space-y-2.5 sm:space-y-3">
                     <div>
-                      <div className="text-[11px] font-semibold tracking-wider text-emerald-600 uppercase dark:text-emerald-400">
+                      <div className="text-[10px] font-semibold tracking-wider text-emerald-600 uppercase dark:text-emerald-400">
                         中文释义
                       </div>
-                      <div className="mt-1 text-lg font-bold text-zinc-900 sm:text-2xl dark:text-zinc-50">
+                      <div className="mt-0.5 text-lg font-bold text-zinc-900 sm:text-xl dark:text-zinc-50">
                         {currentCard.zh}
                       </div>
                     </div>
 
+                    {/* 嵌入的多图预览条 + 用来做什么摘要框 */}
+                    {currentDetail && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="space-y-2"
+                      >
+                        {currentDetail.visuals.length > 0 && (
+                          <div
+                            className={`grid gap-2 ${
+                              currentDetail.visuals.length === 2 ? 'grid-cols-2' : 'grid-cols-3'
+                            }`}
+                          >
+                            {currentDetail.visuals.map((v, idx) => (
+                              <button
+                                key={`${v.image}-${idx}`}
+                                type="button"
+                                onClick={() =>
+                                  setDetailTarget({ item: currentCard, imageIndex: idx })
+                                }
+                                title={v.captionZh}
+                                className="group relative aspect-video w-full overflow-hidden rounded-xl border border-zinc-200 bg-zinc-100 transition hover:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-950"
+                              >
+                                {brokenThumbs[v.image] ? (
+                                  <div className="flex h-full w-full items-center justify-center text-zinc-400">
+                                    <ImageOff className="h-4 w-4" />
+                                  </div>
+                                ) : (
+                                  <img
+                                    src={resolveVocabImageUrl(v.image)}
+                                    alt={v.captionZh}
+                                    loading="lazy"
+                                    onError={() => markThumbBroken(v.image)}
+                                    className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
+                                  />
+                                )}
+                                <span className="absolute right-1 bottom-1 rounded-md bg-zinc-950/65 p-1 text-white opacity-85 transition group-hover:bg-emerald-600 group-hover:opacity-100">
+                                  <Maximize2 className="h-2.5 w-2.5" />
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="flex flex-col gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/8 px-3 py-2 sm:flex-row sm:items-center sm:justify-between dark:bg-emerald-500/10">
+                          <p className="line-clamp-2 text-xs leading-relaxed text-zinc-800 dark:text-zinc-100">
+                            <strong className="text-emerald-700 dark:text-emerald-300">
+                              用来做什么：
+                            </strong>
+                            {currentDetail.purposeZh}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDetailTarget({ item: currentCard, imageIndex: 0 })
+                            }
+                            className="inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-500"
+                          >
+                            <span>查看完整图解与原理</span>
+                            <ArrowUpRight className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* FAE 现场例句 */}
                     <div
                       onClick={(e) => e.stopPropagation()}
-                      className="rounded-xl border border-zinc-200 bg-zinc-50/90 p-3 sm:p-4 dark:border-zinc-800 dark:bg-zinc-950/80"
+                      className="rounded-xl border border-zinc-200 bg-zinc-50/90 p-3 dark:border-zinc-800 dark:bg-zinc-950/80"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] font-semibold tracking-wider text-zinc-500 uppercase dark:text-zinc-400">
@@ -573,7 +691,7 @@ export default function FlashcardsPage() {
                           <span>朗读例句 (E)</span>
                         </button>
                       </div>
-                      <p className="mt-1.5 text-xs leading-relaxed font-medium text-zinc-900 sm:mt-2 sm:text-sm dark:text-zinc-100">
+                      <p className="mt-1.5 text-xs leading-relaxed font-medium text-zinc-900 sm:text-sm dark:text-zinc-100">
                         {currentCard.exampleEn}
                       </p>
                       <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
@@ -583,7 +701,7 @@ export default function FlashcardsPage() {
                   </div>
 
                   <div className="shrink-0 text-center text-[11px] text-zinc-400 dark:text-zinc-500">
-                    请在下方选择掌握程度（或按数字键 1–4），系统将自动计算下次复习间隔
+                    下方 1–4 评分记录熟练度 · 按 I 查看大图与 FAE 实战要点
                   </div>
                 </div>
               </div>
@@ -633,7 +751,7 @@ export default function FlashcardsPage() {
                   className="inline-flex flex-1 max-w-xs items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-3 text-sm font-semibold text-white shadow-xs transition hover:bg-emerald-500 active:scale-[0.99]"
                 >
                   <RotateCw className="h-4 w-4" />
-                  <span>显示释义与例句（Space）</span>
+                  <span>显示释义与图解（Space）</span>
                 </button>
 
                 {queueMode === 'all' && activeQueue.length > 1 && (
@@ -653,16 +771,16 @@ export default function FlashcardsPage() {
             )}
           </section>
         ) : (
-          /* 今日待复习队列已清空 */
+          /* 待复习队列已清空 */
           <section className="mx-auto max-w-xl rounded-2xl border border-emerald-500/30 bg-white p-8 text-center shadow-xs dark:bg-zinc-900/90">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
               <CheckCircle2 className="h-6 w-6" />
             </div>
             <h2 className="mt-3 text-lg font-bold text-zinc-900 dark:text-zinc-50">
-              当前筛选下的今日待复习词已全部刷完！
+              当前筛选下的待复习词汇已全部刷完！
             </h2>
             <p className="mt-1.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
-              SM-2 间隔重复算法已为你安排好下次复习日期。接下来可以切换到「全部浏览」加深巩固，或去场景话术中直接把这些词说出口！
+              SM-2 间隔重复算法已为你安排好下次复习节奏。接下来可以切换到「全部浏览」看图巩固，或去场景话术中直接把这些词说出口！
             </p>
             <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
               <button
@@ -685,7 +803,7 @@ export default function FlashcardsPage() {
           </section>
         )
       ) : (
-        /* 全词表速查视图 */
+        /* ==================== 全词表速查视图 ==================== */
         <section className="rounded-2xl border border-zinc-200 bg-white p-4 sm:p-5 dark:border-zinc-800 dark:bg-zinc-900/90">
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-zinc-400" />
@@ -693,7 +811,7 @@ export default function FlashcardsPage() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索英文术语、中文释义或例句关键词（如 RTK、calibration、oscillation）..."
+              placeholder="搜索英文术语、中文释义、白话用途或例句（如 RTK、轮角、画龙）..."
               className="w-full rounded-xl border border-zinc-200 bg-zinc-50 py-2.5 pr-4 pl-10 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
             />
           </div>
@@ -707,6 +825,7 @@ export default function FlashcardsPage() {
               searchedList.map((item) => {
                 const badge = getMasteryBadge(item.id);
                 const expanded = expandedListId === item.id;
+                const detail = VOCAB_DETAILS[item.id];
                 return (
                   <div key={item.id} className="py-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -728,13 +847,23 @@ export default function FlashcardsPage() {
                         </div>
                       </button>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex shrink-0 items-center gap-1.5">
                         <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
                           W{item.week}·{item.group}
                         </span>
                         <span className={`hidden rounded-full px-2 py-0.5 text-[10px] font-medium sm:inline ${badge.cls}`}>
                           {badge.label}
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => setDetailTarget({ item, imageIndex: 0 })}
+                          className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-[11px] font-semibold text-sky-700 transition hover:bg-sky-500/20 dark:text-sky-300"
+                          title="查看配图与用途图解"
+                          aria-label={`查看 ${item.en} 图解`}
+                        >
+                          <ImageIcon className="h-3.5 w-3.5" />
+                          <span>图解</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleSpeak(item.en)}
@@ -748,7 +877,60 @@ export default function FlashcardsPage() {
                     </div>
 
                     {expanded && (
-                      <div className="mt-2.5 rounded-xl border border-zinc-200/80 bg-zinc-50 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-950">
+                      <div className="mt-2.5 space-y-2.5 rounded-xl border border-zinc-200/80 bg-zinc-50 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-950">
+                        {/* 展开行内的配图预览与用途说明 */}
+                        {detail && (
+                          <div className="space-y-2">
+                            {detail.visuals.length > 0 && (
+                              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                                {detail.visuals.map((v, idx) => (
+                                  <button
+                                    key={`${v.image}-${idx}`}
+                                    type="button"
+                                    onClick={() => setDetailTarget({ item, imageIndex: idx })}
+                                    className="group relative aspect-video w-full overflow-hidden rounded-lg border border-zinc-200 bg-zinc-100 transition hover:border-emerald-500 dark:border-zinc-800 dark:bg-zinc-900"
+                                    title={v.captionZh}
+                                  >
+                                    {brokenThumbs[v.image] ? (
+                                      <div className="flex h-full w-full items-center justify-center text-zinc-400">
+                                        <ImageOff className="h-4 w-4" />
+                                      </div>
+                                    ) : (
+                                      <img
+                                        src={resolveVocabImageUrl(v.image)}
+                                        alt={v.captionZh}
+                                        loading="lazy"
+                                        onError={() => markThumbBroken(v.image)}
+                                        className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
+                                      />
+                                    )}
+                                    <span className="absolute right-1 bottom-1 rounded bg-zinc-950/65 p-1 text-white">
+                                      <Maximize2 className="h-2.5 w-2.5" />
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+
+                            <div className="flex flex-col gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/8 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
+                              <p className="leading-relaxed text-zinc-800 dark:text-zinc-200">
+                                <strong className="text-emerald-700 dark:text-emerald-300">
+                                  用来做什么：
+                                </strong>
+                                {detail.purposeZh}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => setDetailTarget({ item, imageIndex: 0 })}
+                                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-semibold text-emerald-700 hover:underline dark:text-emerald-300"
+                              >
+                                <span>完整图解</span>
+                                <ArrowUpRight className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
                         <div className="flex items-start justify-between gap-2">
                           <div>
                             <p className="font-medium text-zinc-800 dark:text-zinc-100">
@@ -775,6 +957,15 @@ export default function FlashcardsPage() {
           </div>
         </section>
       )}
+
+      {/* 多图配图 + 白话用途解释弹窗 */}
+      <VocabDetailModal
+        item={detailTarget?.item ?? null}
+        detail={detailTarget ? VOCAB_DETAILS[detailTarget.item.id] : undefined}
+        initialImageIndex={detailTarget?.imageIndex ?? 0}
+        onClose={() => setDetailTarget(null)}
+        onSpeak={handleSpeak}
+      />
     </div>
   );
 }

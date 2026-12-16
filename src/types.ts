@@ -17,6 +17,19 @@ export interface VocabItem {
   exampleZh: string;
 }
 
+export interface VocabVisualRef {
+  image: string; // 对应 public/vocab-images/<filename>
+  captionZh: string; // 针对当前术语的专属图注
+}
+
+export interface VocabExplanation {
+  whatIsItZh: string; // 它是什么（大白话，零农机基础秒懂）
+  purposeZh: string; // 用来做什么（核心用途与解决的痛点）
+  whereOrWhenZh: string; // 装在哪 / 什么时候用到
+  faeTipZh: string; // 海外 FAE 排查或培训时的实战注意点
+  visuals: VocabVisualRef[]; // 2-3 张对应配图
+}
+
 export interface PhraseLine {
   id: string;
   en: string;
